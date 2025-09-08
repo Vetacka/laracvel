@@ -1,0 +1,53 @@
+# Build stage
+FROM node:20-alpine as frontend-build
+
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+# Production stage
+FROM php:8.2-fpm-alpine
+
+# Устанавливаем системные зависимости
+RUN apk add --no-cache \
+    libpng-dev \
+    libzip-dev \
+    oniguruma-dev \
+    postgresql-dev \
+    linux-headers \
+    $PHPIZE_DEPS
+
+# Устанавливаем расширения PHP
+RUN docker-php-ext-install pdo pdo_mysql mbstring zip gd opcache
+RUN docker-php-ext-enable opcache
+
+# Настраиваем Composer
+RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin --filename=composer
+ENV COMPOSER_MEMORY_LIMIT=-1
+ENV COMPOSER_HOME=/tmp/composer
+RUN mkdir -p /tmp/composer && chmod 777 /tmp/composer
+
+WORKDIR /var/www/html
+
+# Копируем только то, что нужно для composer install
+COPY composer.json composer.lock ./
+
+COPY . .
+# Устанавливаем зависимости с обработкой ошибок
+RUN composer install --no-dev --optimize-autoloader --no-progress --no-interaction
+
+
+
+# Копируем собранные фронтенд-ресурсы
+COPY --from=frontend-build /app/public/build ./public/build/
+
+# Настраиваем права
+RUN chown -R www-data:www-data storage bootstrap/cache public/build
+
+# Production оптимизация
+RUN php artisan optimize:clear
+
+EXPOSE 9000
+CMD ["php-fpm"]
